@@ -46,7 +46,7 @@ unpacked straight away:
 
 ```text
 [TOOLS]%XMODEM JOB.PAK
-MODEM VERSION 1.9S - READY.
+MODEM VERSION 2.0 - READY.
 LOAD ADDRESS: 1000
 CCCCCCCCCC...SUCCESS.
 UNPACKING:
@@ -85,6 +85,23 @@ The implementation:
 - Acknowledges the end-of-transmission marker (`EOT`); on a fatal
   transfer/write error it sends a cancel character and attempts
   to erase the incomplete destination file.
+
+### Timing (version 2.0)
+
+Every wait is in milliseconds. At start-up XMODEM sends one NUL and
+counts its polling loop while the TMS9902 shifts the character out
+(11 bits at 57600 baud = 191 µs), so the timeouts hold at any CPU clock
+or number of wait states. They are the XMODEM ones:
+
+- handshake: `C` every 1 s (checksum NAK after 20 tries), up to 60 s
+- the next block: 10 s, then NAK; 10 tries
+- between the characters of a block: 1 s
+- after a bad block: discard until 1 s of silence, then NAK
+
+The byte loop uses `BL` and a table-driven CRC-16, so it keeps up with
+57600 baud with plenty to spare (the 9902 holds one received character).
+The baud rate itself comes from the CPU clock, so changing the clock
+still needs the 9902 programmed to match.
 
 The source also derives the SBC file type from common extensions:
 `COM`, `EXE`, `TXT`, `BAS` and `PRO`. Unrecognised extensions
