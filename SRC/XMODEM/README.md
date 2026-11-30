@@ -100,8 +100,9 @@ or number of wait states. They are the XMODEM ones:
 
 The byte loop uses `BL` and a table-driven CRC-16, so it keeps up with
 57600 baud with plenty to spare (the 9902 holds one received character).
-The baud rate itself comes from the CPU clock, so changing the clock
-still needs the 9902 programmed to match.
+The 9902 runs from its own 4 MHz clock (CRUCLK), independent of the CPU
+clock, so the baud rate and the calibration both stay put when the CPU
+clock changes.
 
 The source also derives the SBC file type from common extensions:
 `COM`, `EXE`, `TXT`, `BAS` and `PRO`. Unrecognised extensions
