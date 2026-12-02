@@ -119,6 +119,7 @@ FRENAM	EQU	23		; Rename File
 WRSEQ	EQU	21		; Write Sequential
 MAKFIL	EQU	22		; Make File
 SETDMA	EQU	26		; Set DMA Address
+FLSTFLD	EQU	29		; List Folder Slot (ID + name)
 FMKDIR	EQU	41		; Make Directory
 FCHDIR	EQU	42		; Change Directory
 
