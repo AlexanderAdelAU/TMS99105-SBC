@@ -17,7 +17,8 @@
 ;      BLOCK 0:     BOOT (Sectors 0-7, LBA 0-15)
 ;      BLOCK 1 & 2: BAT  (Sectors 8-23, LBA 16-47)
 ;      BLOCK 3 - 6: DIR  (Sectors 24-55, LBA 48-111, 512 Files)
-;      BLOCK 7:     FOLDER ALIAS TABLE (Sectors 56-63, LBA 112-127)
+;      BLOCK 7:     FOLDER ALIAS TABLE (Sector 56, LBA 112: 32 slots x
+;                   16 bytes = ID + 11-byte name + 4 unused; 57-63 unused)
 ;      BLOCK 8+:    FILE DATA (Sectors 64+, LBA 128+)
 ; ======================================================================
 
@@ -58,7 +59,7 @@ BDOS:	EQU	0E000H
 ; R3 = Function Argument (Usually pointer to FCB)
 ;=====================================================================
 	SLA	R2,1		; Multiply function number by 2 (Word lookup)
-	CI	R2,2*42	; Is the function number > 40?
+	CI	R2,2*42	; Is the function number > 42?
 	JH	EXIT		; If yes, exit with error
 	MOV	@FUN00(R2),R0	; Load subroutine address from table
 	B	*R0		; Branch to subroutine
@@ -92,7 +93,7 @@ FUN25	WORD	CDFUNC			; 25: GET CURRENT DISK
 FUN26	WORD	DMAFUN			; 26: SET DMA ADDRESS
 FUN27	WORD	GETFRE			; 27: GET FREE CAPACITY
 FUN28	WORD	RMDIR			; 28: REMOVE FOLDER
-FUN29	WORD	EXIT
+FUN29	WORD	LSTFLD			; 29: LIST FOLDER SLOT
 FUN30	WORD	EXIT
 FUN31	WORD	EXIT
 FUN32	WORD	EXIT
@@ -134,7 +135,7 @@ FTY	EQU	11			; 11: File Extension/Type
 FSB	EQU	12			; 12-13: File Starting Block (Head of Chain)
 FSZ	EQU	14			; 14-15: File Size (in 512b sectors)
 FLA	EQU	16			; 16-17: Load Address in memory
-FLD_ID	EQU	18			; 18: FOLDER ID (0=Root, 1-255=Subfolders)
+FLD_ID	EQU	18			; 18: FOLDER ID (0=Root, 1-32=Folders)
 LRBL	EQU	20			; 20-21: Bytes in last record
 CBN	EQU	24			; 24-25: Current Block Number (Cursor)
 CRN	EQU	26			; 26-27: Current Record Number (Cursor)
@@ -758,6 +759,41 @@ RMWIPE:	MOVB	R2,*R4+
 	MOV	R1,R1
 	JLT	RMD_ERR
 	CLR	R1
+	RET
+
+;=====================================================================
+; FUNCTION 29: LIST FOLDER SLOT
+; Reads one slot of the folder alias table (block 7, LBA 112), so a
+; program can list the folders without knowing the disk layout.
+; R3 = pointer to a 12-byte buffer in common memory.  On entry byte 0
+;      holds the slot number, 0-31.
+; Returns the buffer as: byte 0 = folder ID (00 = empty slot),
+;      bytes 1-11 = folder name (8 + 3, space padded).
+; R1 = folder ID (0 = empty slot), -1 = slot >= 32 or disk error.
+;=====================================================================
+LSTFLD:	MOV	R3,R8			; R8 survives LDFOLD, R3-R5 do not
+	CLR	R5
+	MOVB	*R8,R5			; slot number, high byte
+	CI	R5,2000H		; 32 slots only
+	JHE	LSTERR
+	CLR	R1
+	CALL	@LDFOLD			; alias table into DIRBUFF
+	MOV	R1,R1
+	JLT	LSTERR
+	CLR	R5
+	MOVB	*R8,R5
+	SWPB	R5
+	SLA	R5,4			; 16 bytes per slot
+	AI	R5,DIRBUFF
+	CLR	R1
+	MOVB	*R5,R1
+	SWPB	R1			; R1 = folder ID
+	LI	R0,12			; ID + 11-byte name
+LST1:	MOVB	*R5+,*R8+
+	DEC	R0
+	JNE	LST1
+	RET
+LSTERR:	SETO	R1
 	RET
 
 ;=====================================================================

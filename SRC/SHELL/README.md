@@ -77,7 +77,7 @@ restored on return.
 
 | Command | Purpose |
 | --- | --- |
-| `DIR` | directory listing of the active folder |
+| `DIR [name]` | list the active folder; at Root with no argument, the folders as `[NAME]` first |
 | `TYPE <file>` | list a text file, pausing every 22 lines (space = next page, Enter = run on, Esc/^C = stop) |
 | `ERA <file>` | erase files — wildcards allowed: `ERA *.A99`, `ERA TEST.*`, `ERA T*.A99`, `ERA ?1.*` |
 | `REN <old> <new>` | rename a file (exact names only) |
@@ -93,11 +93,23 @@ A leading `.` on any command line loads without running.
 ### DIR
 
     DIR
+    DIR <name>
 
-- Lists every file in the active folder, four names to a row, each name shown
+- Lists the files in the active folder, four names to a row, each name shown
   as its 11 raw characters (8 name, 3 extension, no dot).
-- Takes no argument; anything after `DIR` is ignored.
-- An empty folder shows `NO FILES`.
+- At Root with no argument, the folders are listed first, four to a row, as
+  `[NAME]` (or `[NAME.EXT]`), then the Root files on a new row:
+
+      % DIR
+      [SHC]  [TOOLS]  [WORK]
+      XMODEM  COM  DIR2    COM  FILEEDITCOM
+
+- Inside a folder, or with an argument, only matching files are listed.
+- `<name>` may use `?` and `*` wildcards: `DIR *.COM`, `DIR T*.A99`, `DIR ?1.*`.
+- The folders come from BDOS function 29 (`FLSTFLD`), one alias-table slot per
+  call, through `COMM_BUF`.
+- An empty folder shows `NO FILES`. At Root, `NO FILES` is shown only when there
+  are no folders either.
 - For sizes and load addresses use the `DIR2` utility in Root.
 
 ### TYPE
@@ -295,16 +307,17 @@ on the shell's own page.
 
 With the introduction of BDOS 6.1, the filesystem supports compartmentalized
 subfolders, allowing users to organize files beyond the traditional flat directory.
-This is achieved via a 256-slot Folder Alias Table located at Block 7 on the disk.
+This is achieved via a 32-slot Folder Alias Table in the first sector of Block 7 on the disk
+(see the [BDOS README](../BDOS/README.md) for the layout).
 
 - **Creating Folders:** `MKDIR <name>` generates a new folder entry and assigns
-  it a unique 8-bit ID. Any files saved while inside this folder are stamped with this ID.
+  it a unique ID (1–32). Any files saved while inside this folder are stamped with this ID.
 - **Navigating Folders:** `CHDIR <name>` switches the active directory environment.
   The Shell tracks this state and updates the prompt dynamically (e.g., `[TOOLS]%`).
 - **Returning to Root:** Typing `CHDIR` with no arguments returns the user to the Root directory (`%`).
 - **Removing Folders:** `RMDIR <name>` removes a folder once it is empty.
 - **Context-Aware Listings:** The `DIR` command automatically filters its output
-  based on the current active folder.
+  based on the current active folder. At Root it also lists the folders as `[NAME]`.
 - **Copying between folders:** `COPY [TOOLS]X.C [WORK]X.C` copies a file from
   one folder to another without changing the working directory.
 
