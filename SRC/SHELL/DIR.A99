@@ -184,8 +184,10 @@ PCOL	INC	@CCOUNT			;[cite: 1]
 PNAMESP	MESG	@SEP			;[cite: 1]
 PNAME3	RET				;[cite: 1]
 
-DIREXIT	MESG	@CRLF			;[cite: 1]
-	CLR	R1			;[cite: 1]
+DIREXIT	MOV	@CCOUNT,R0		; row already ended?
+	JEQ	DIREX2
+	MESG	@CRLF			;[cite: 1]
+DIREX2	CLR	R1			;[cite: 1]
 	B	@RETURN			;[cite: 1]
 NOFILE	MOV	@FLDCNT,R0		; folders listed but no files?
 	JNE	NOFIL2			; then the listing is complete
