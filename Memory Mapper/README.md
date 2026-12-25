@@ -62,9 +62,9 @@ The parts in the diagram above, as they appear on the schematic:
 | Diagram | Schematic |
 | --- | --- |
 | HM628512 pair | U41 and U43, "Paged Memory High Byte" (`D0-D7`) and "Low Byte" (`D8-D15`). `SA0-SA3` drive their `A0-A3`; the CPU's `A0-A14` drive the rest |
-| 6116 | "Virtual Memory - Paged Memory Mapper": the 16 segment entries, written from the PIO data bus |
-| 74LS157 | U26: passes `A0-A3` to the 6116 normally, and `A11-A14` when `MAP_REG` selects a map write |
-| GAL 22V10 | U44: decodes `MAP_SEL`, `ROM_SEL`, `RAM_SEL`, `WAIT` and `SA0-SA3` |
+| 6116 | "Virtual Memory - Paged Memory Mapper": the 16 segment entries, written from the PIO data bus. Fitted part: IDT6116SA35P (35ns) |
+| 74F157 | U26: passes `A0-A3` to the 6116 normally, and `A11-A14` when `MAP_REG` selects a map write (originally a 74LS157) |
+| GAL 22V10 | U44, rev 24X: decodes `MAP_SEL`, `ROM_SEL`, `RAM_SEL`, `WAIT` and `SA0-SA3`. Its clock is the CPU's CLKIN through three series 74LS04s |
 | CRU write path | U31, the 74LS245 "CRU Based IO Interface", which puts the new page on the PIO data bus |
 
 The two 6116s marked "Not Populated" (IC1, IC2) are unused footprints. U9 and U27
@@ -80,14 +80,20 @@ flowchart LR
     T3 --> T4["memory cycle<br/>no wait states"]
 ```
 
-The lookup overlaps the address-latch phase of the same cycle. `MAP_SEL` goes
-low at mid-ALATCH and stays low 218.75 ns — 3.5 T at 16 MHz — which is settled
-well before the data is needed. The mapper costs no CPU time at all.
+The lookup overlaps the address-latch phase of the same cycle, so the mapper
+runs with no RAM wait states.
+
+- **Timing (December 2026):** zero-wait-state reads and writes need GAL rev 24X,
+  the GAL clock delayed through three 74LS04s, a 74F157 in U26 and a 35ns 6116.
+  24X loads `SA0-SA3` once per bus cycle and holds them, so a write can no
+  longer finish on page 0.
+- **Details:** measurements, test results and the GAL source are in
+  [TMS99105-SBC-V4-Paged-Memory-System](https://github.com/AlexanderAdelAU/TMS99105-SBC-V4-Paged-Memory-System).
 
 ### One 6116, two jobs
 
 The same 6116 has to be written by the CPU when the map changes, and read by
-the hardware on every cycle. A 74LS157 switches its address inputs: `A0-A3`
+the hardware on every cycle. A 74F157 (U26) switches its address inputs: `A0-A3`
 during normal operation, `A11-A14` when `MAP_REG` selects the map for writing.
 Only the upper nibble of each entry is used, so sixteen bytes describe the
 entire address space.
