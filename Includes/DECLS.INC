@@ -79,7 +79,8 @@ BUFFSIZ:	EQU	512
 SHELL_PTR:	EQU	80H
 BDOS_PTR:	EQU	84H
 LOADER:		EQU	0300H	; Where LOADERCODE is copied to run
-CLSZ:		EQU	64	; Max command line size
+CLSZ:		EQU	48	; Max command line size, CR and NUL included:
+				; >0250->027F, up to COMM_FCB (64 ran into it)
 BYTSEC:		EQU	512
 BYTEWIDE:	EQU	2	; BYTE-PARALLEL CRU TRANSFER WIDTH
 NUM_SEGS:	EQU	16	; NUMBER OF MAP SEGMENTS

@@ -1,4 +1,4 @@
-# SHELL V6.5 — TMS99105 SBC
+# SHELL V6.6 — TMS99105 SBC
 ![Platform](https://img.shields.io/badge/CPU-TMS9900-blue)
 ![OS](https://img.shields.io/badge/OS-CP/M--Like-green)
 ![Language](https://img.shields.io/badge/Language-Assembly-orange)
@@ -16,6 +16,10 @@ program that lives in its own physical memory page.
 
 - Prompts, reads a command line, and runs it — internal command, `.COM`,
   `.EXE`, or `.PRO` procedure file.
+- Edits the command line in place (cursor keys, Home/End, insert, delete) and
+  recalls the last three lines with the up and down arrows.
+- Runs a program from a named folder (`[TOOLS]R99 X`), and searches a `PATH`
+  of up to four folders before falling back to Root.
 - Tracks the active working directory and shows it in the prompt
   (e.g. `[TOOLS]%`).
 - Owns the low-memory interface that applications use: command line, FCB,
@@ -53,7 +57,7 @@ program that lives in its own physical memory page.
 | `>0300` | `CM_BUF` | 512-byte sector buffer / LOADERCODE area |
 | `>0500` | `TPA` / `STAGING` | default COM load address / sector staging buffer |
 | `>0FFE` | `STACKP` | stack, grows down |
-| `>C000` | `SHELL` | the shell core (`>C000`–`>D358`) |
+| `>C000` | `SHELL` | the shell core (`>C000`–`>D980`); the line editor, history, `PATH` and their data are its last part, above `>D358` |
 | `>D000` | — | command window: the running internal command's page |
 | `>D020` | `PROC_FCB` | dedicated FCB for procedure files (in the shell's own page) |
 | `>E000` | `BDOS` | BDOS entry |
@@ -87,8 +91,48 @@ restored on return.
 | `MKDIR <name>` | create a folder |
 | `CHDIR <name>` | change folder; `CHDIR` alone returns to Root |
 | `RMDIR <name>` | remove an empty folder |
+| `PATH [folder ...]` | show or set the folders searched for programs; `PATH -` clears it (resident in the core) |
 
 A leading `.` on any command line loads without running.
+
+### Editing the command line
+
+The line is edited where the cursor is, on any VT100 terminal (Tera Term):
+
+| Key | Action |
+| --- | --- |
+| Left / Right (or `^B` / `^F`) | move the cursor |
+| Home / End (or `^A` / `^E`) | start / end of the line |
+| Backspace or DEL | delete the character left of the cursor |
+| Delete (or `^D`) | delete the character under the cursor |
+| Up / Down (or `^P` / `^N`) | the previous / next of the last three lines; past the newest, an empty line |
+| `^U` | clear the line |
+| `^C` | cancel the line |
+| Enter | run the line (the cursor may be anywhere in it) |
+
+- Typing inserts; letters are made upper case, as before.
+- A line holds 46 characters; the bell rings when it is full. It used to
+  accept 63, but the buffer at `>0250` runs into the FCB at `>0280`, so
+  characters 49 on were overwritten with the program's name before the
+  program read them. LINK99 takes long argument lists from an `@file`.
+- Other control keys are ignored (they used to end the line). `^X` on an
+  empty line still goes to the monitor.
+- Only typed lines are remembered, not procedure lines, and not an empty line
+  or one the same as the line before.
+- The display is kept with backspace, spaces and reprinting only.
+
+### PATH
+
+    PATH
+    PATH TOOLS WORK
+    PATH [TOOLS],[WORK]
+    PATH -
+
+- With no argument it shows the list (`PATH [TOOLS] [WORK]`, or `PATH (none)`).
+- Up to four folders, separated by spaces or commas, with or without `[ ]`.
+  Every name must be an existing folder, or nothing changes. `PATH -` clears it.
+- The list is kept by folder ID until the next cold start. A folder removed
+  with `RMDIR` is shown as `[]` and finds nothing.
 
 ### DIR
 
@@ -321,13 +365,28 @@ This is achieved via a 32-slot Folder Alias Table in the first sector of Block 7
 - **Copying between folders:** `COPY [TOOLS]X.C [WORK]X.C` copies a file from
   one folder to another without changing the working directory.
 
-### Root Fallback
+### Search order, PATH and Root Fallback
 To avoid duplicating system utilities (like `XMODEM` or `FILEEDIT`) into every folder,
-the Shell falls back to Root: if an external command is typed and cannot be found in the
-current subfolder, the Shell sets the search target at FCB offset 18 to `>FE` (explicit
-Root) and searches again. Utilities in Root can therefore be run from inside any
-subfolder without changing the working directory. The command pages themselves are
-always read from Root in the same way.
+a program typed without a folder is looked for in turn in:
+
+1. the active folder;
+2. each `PATH` folder, in order;
+3. Root, with the search target at FCB offset 18 set to `>FE` (explicit Root).
+
+Utilities in Root can therefore be run from inside any subfolder without changing
+the working directory, and tools kept in `[TOOLS]` can be run from anywhere once
+`PATH TOOLS` is set. The command pages themselves are always read from folder 1 (`SHC`).
+
+### Running a program from a named folder
+
+    [TOOLS]R99 TEST
+    []XMODEM X.COM
+
+- `[FOLDER]NAME` looks for `NAME` in that folder only; `[]NAME` in Root only.
+- The prefix is taken off the command line, so the program sees `R99 TEST`.
+- It names a program, not an internal command: `[TOOLS]DIR` runs a `DIR.COM` in
+  `TOOLS`, never the internal `DIR`.
+- The files the program opens are still found in the active folder.
 
 [Directories diagram (historical reference)](https://github.com/AlexanderAdelAU/Small-Shell-for-the-TMS9900/blob/main/Directories.png)
 
@@ -335,8 +394,9 @@ always read from Root in the same way.
 
 ## Command lookup
 
-Internal commands are matched first. Otherwise a bare command name is resolved
-by walking `EXEC_TAB` in precedence order:
+Internal commands are matched first (not after a `[FOLDER]` prefix). Otherwise
+a bare command name is resolved by walking `EXEC_TAB` in precedence order, in each
+folder of the search order above:
 
 1. `.COM` — flat image, loaded at the directory entry's load address (FLA)
 2. `.EXE` — paged image with an overlay chain
@@ -468,6 +528,13 @@ payload to the `STAGING` upload-staging directory only on success.
 ## Revision history
 
 Kept in full at the head of `SHELLV65.A99`. Recent work:
+
+- **6.6** — Command line editing (cursor keys, Home/End, insert, delete) and a
+  three-line history on the up and down arrows. `[FOLDER]NAME` runs a program
+  from a named folder; `PATH` sets folders searched before Root. A line now
+  holds 46 characters (`CLSZ` 48): the 64-byte buffer ran into `COMM_FCB`.
+  All new code is at the end of the core, so no address a page uses moves;
+  the core ends near `>D980`.
 
 - **6.5c** — `COPY` added (page 11): one file, `[FOLDER]` prefixes on either
   name, keeps load address and type, refuses wildcards, system-file
