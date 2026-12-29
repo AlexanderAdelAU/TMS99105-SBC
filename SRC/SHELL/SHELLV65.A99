@@ -95,6 +95,22 @@
 ;        serve, L_FOUND rewrites it for every command a procedure runs.
 ;        DOPROC clears CRN, as LOAD does before its first RDSEQ.
 ;
+;  6.6   Command line editing and history, and paths (December 2026).
+;        LINED replaces the input loop: left/right, Home/End, insert,
+;        BS/DEL and Delete edit anywhere in the line, and up/down
+;        recall the last three lines (VT100 keys, or ^A ^E ^B ^F ^D ^P
+;        ^N ^U).  Other control keys are ignored; they used to end the
+;        line.  CLSZ 64 -> 48: the line at >0250 ran into COMM_FCB at
+;        >0280, so PARSENAME overwrote characters 49-64 with the
+;        program's name before the program read them (R99 with its
+;        file name in column 49: "Can't open source").  A line now
+;        holds 46 characters.
+;        [FOLDER]NAME runs NAME from that folder only ([]NAME: the
+;        root); the prefix is taken off the line the program sees.
+;        PATH (resident in the core) sets up to four folders searched
+;        after the active one and before the root fallback.
+;        All of it sits at the end of the core, above >D358, so no
+;        address a command page uses moves; the core ends near >D980.
 ;  6.5c  EXE block log removed.  The loader recorded every block in
 ;        DBG_LOG (144 x 8 bytes) so SET_MEM_EXE could find FREEMEM and
 ;        MEMLIMIT afterwards, and -D could print a load map.  Nothing
@@ -328,8 +344,12 @@ LOOK:	CLR	@FB_FLAG		; Reset fallback flag on new lookup
 	; Force target byte to space so BDOS defaults to CFLD for the local search
 	MOVB	@SPACE,@FCB+18
 
+	CALL	@FLDPFX			; 6.6: [FOLDER]NAME - that folder only
 	CALL	@PARSENAME		; Put parsed filename into FCB
+	MOV	@FB_FLAG,R0		; 6.6: not an internal command after [FOLDER]
+	JLT	LOOK_X
 	CALL	@ICMD			; Check if it's an internal command first
+LOOK_X:	MOVB	@FLDTGT,@FCB+18		; 6.6: SPACE, or the [FOLDER]'s target
 	CALL	@SEG_SWITCH
 
 	; CHECK IF JUST FILE NAME TYPED IN (No extension)
@@ -363,15 +383,13 @@ L_RETRY	MOV	@EXTWALK,R0		; WAS THIS A WILDCARD WALK?
 	JMP	L_TRY
 
 LOOK_FB_CHK:
-	MOV	@FB_FLAG,R0
-	JNE	LOOKERR			; Already tried root fallback, truly not found
-
-	SETO	@FB_FLAG		; Mark that we are trying root fallback
-
-	; --- CLEVER BDOS FALLBACK ---
-	; Tell BDOS to specifically target the Root directory
-	; >FE, not 0.  Zero now means "no preference, use CFLD" for legacy C programs.
-	MOVB	@ROOTID,@FCB+18		; Poke >FE (explicit Root) into the target byte
+	; 6.6: then each PATH folder, then the root (>FE, not 0: zero means
+	; "no preference, use CFLD" for legacy C programs).  NEXTFLD gives
+	; the next target, 0 when all have been tried.
+	CALL	@NEXTFLD
+	MOV	R0,R0
+	JEQ	LOOKERR			; truly not found
+	MOVB	R0,@FCB+18		; the next folder's target byte
 
 	; Restart extension walk / lookup in root
 	MOV	@EXTWALK,R0		; Check pointer: was this a wildcard walk? (0 = explicit)
@@ -1125,67 +1143,12 @@ PR_BRK:	LI	R3,05D00H		; ']'
 
 PR_STD:	MOVB	@PROM,R3		; '%'
 	CALL	@OUTCHAR
-	LI	R4,CMDLINE
-	LI	R5,CLSZ
-
-	;--- CONSOLE INPUT LOOP ---
-CINLOOP	MOV	@CONSOLE,R1
-	CALL	@INCHAR
-	CB	R1,@BS
-	JEQ	RUBOUT
-	CB	R1,@DEL
-	JEQ	RUBOUT
-	CB	R1,@CTLC
-	JNE	STOWIT
-	MOVB	@CR,R1
-	MOVB	R1,@CMDLINE
-
-	;--- STOWIT: INTERACTIVE UPPERCASE CONVERSION ---
-STOWIT	MOV	R1,R0
-	SRL	R0,8			; Shift character to low byte for math
-	CI	R0,61H			; Is it < 'a' (Hex 61)?
-	JL	STOWIT2			; If yes, it's not lowercase
-	CI	R0,7AH			; Is it > 'z' (Hex 7A)?
-	JH	STOWIT2			; If yes, it's not lowercase
-	AI	R0,-20H			; Convert to uppercase (Subtract Hex 20)
-	SWPB	R0			; Swap back to high byte
-	MOVB	R0,*R4+			; Store uppercase character in buffer
-	JMP	STOWIT2+2		; Skip standard store
-STOWIT2	MOVB	R1,*R4+			; Store unmodified character
-
-	DEC	R5
-	JLE	CIOERR
-	CB	R1,@SPACE
-	JHE	ECHO
-	CLR	R0
-	MOVB	@CR,R1
-	MOVB	R0,*R4
-ECHO	MOV	R1,R3
-	CALL	@OUTCHAR
-	CLR	@SKIPSW
-	CB	R1,@LF
-	JEQ	GODOCMD
-	JMP	CINLOOP
-RUBOUT	CI	R5,CLSZ
-	JHE	CINLOOP
-	INC	R5
-	DEC	R4
-	DECT	SP
-	MOV	R4,*SP
-	LI	R4,RUBMSG
-	CALL	@OUTSTR
-	MOV	*SP+,R4
-	JMP	CINLOOP
-GODOCMD	LI	R0,CMDLINE
-	S	R0,R4
-	MOV	R4,@CMDL_SIZE
-	B	@DOCMD
-CIOERR	B	@LINERR
+	B	@LINED			; 6.6: the line editor, at the end of the core
 
 ;===================================================================
 ; INTERNAL COMMAND DISPATCH TABLE
 ;===================================================================
-CMDCNT	EQU	10		; Number of internal commands
+CMDCNT	EQU	11		; Number of internal commands
 ;  Each entry: name, 0, D page, entry address.  The page byte is
 ;  0 for a command resident in the core, 2-15 for one in its own
 ;  page of segment D, and >FF once LDCMDS has found its file
@@ -1230,6 +1193,10 @@ ICLIST	TEXT	"DIR"
 	BYTE	0
 	BYTE	11			; D page: COPY.SHC
 	WORD	0D000H
+	TEXT	"PATH"
+	BYTE	0
+	BYTE	0			; 6.6: resident in the core
+	WORD	PATHCMD
 	EVEN
 ;
 RNBUF	BSS	NAMSIZ		; REN: holds old name during rename operation
@@ -1905,7 +1872,7 @@ MADDR		WORD	0
 	EVEN
 
 SINON	BYTE	0DH,0AH
-	TEXT	'Shell Version 6.5'
+	TEXT	'Shell Version 6.6'
 	BYTE	0DH,0AH
 	TEXT	'TMS99105 SBC V4 - Paged Memory'
 	BYTE	0DH,0AH
@@ -1920,8 +1887,6 @@ NESTMSG		TEXT	"Program name expected:"
 		EVEN
 SHELLMSG	TEXT	"Shell error:"
 		BYTE	0DH,00H
-		EVEN
-RUBMSG		BYTE	08H,20H,08H,0
 		EVEN
 PARMSG		TEXT	"Too many parameters:"
 		BYTE	0DH,00
@@ -1939,5 +1904,622 @@ WAITMSG		TEXT	"--waiting..."
 PPTRS	BSS	22
 PBUF	BSS	64
 PPADDR	WORD	0
+
+;===================================================================
+; 6.6 ADDITIONS - kept at the end of the core so nothing a command
+; page uses moves: everything below runs only from the core, with
+; segment D on the shell's own page (PROMPT, LOOK, the PATH command).
+;===================================================================
+
+;-------------------------------------------------------------------
+; LINED - read one command line into CMDLINE, with editing and a
+; history of the last HISTN lines.
+;
+;   printable      insert at the cursor (a-z made upper case)
+;   BS, DEL        delete the character left of the cursor
+;   ESC[3~, ^D     delete the character under the cursor
+;   left, ^B       cursor left            right, ^F   cursor right
+;   Home, ^A       start of line          End, ^E     end of line
+;   up, ^P         older line             down, ^N    newer line
+;   ^U             clear the line         ^C          cancel the line
+;   ^X             (empty line) to the monitor, as before
+;   CR             run the line
+;
+; Arrow keys are VT100: ESC [ A..D (or ESC O A..D in cursor-key
+; application mode), Home/End ESC [ H / F, ESC [ 1~ / 4~, ESC [ 7~ / 8~.
+; The display is kept with BS, spaces and reprinting only, so any
+; terminal that moves left on BS works.
+;
+; R5 = length, R6 = cursor; each key is a subroutine found in
+; ED_KTAB.  The BDOS console calls keep R4-R9.  CMDLINE holds at most
+; EDMAX characters, then CR and NUL: CLSZ bytes, which end where
+; COMM_FCB begins.
+;-------------------------------------------------------------------
+EDMAX	EQU	CLSZ-2		; characters a line may hold
+HISTN	EQU	3		; lines remembered
+HLEN	EQU	CLSZ		; one history line: EDMAX characters and NUL
+PATHN	EQU	4		; folders a PATH may hold
+
+;--- pseudo key codes for the VT100 keys (above any character) ---
+K_UP	EQU	8100H
+K_DN	EQU	8200H
+K_RT	EQU	8300H
+K_LT	EQU	8400H
+K_HM	EQU	8500H
+K_END	EQU	8600H
+K_DEL	EQU	8700H
+
+LINED:	CLR	R5
+	CLR	R6
+	SETO	@HIDX			; -1: editing a new line
+
+ED_LOOP:CALL	@ED_GETK		; R1 = the key
+	CI	R1,0D00H		; CR: run the line
+	JEQ	ED_CR
+	CI	R1,0300H		; ^C: cancel it
+	JEQ	ED_CAN
+	CI	R1,1800H		; ^X
+	JEQ	ED_CX
+	CI	R1,2000H		; control keys and VT100 keys: the table
+	JL	ED_TBL
+	CI	R1,7F00H
+	JHE	ED_TBL
+	CALL	@ED_INS			; a printable character
+	JMP	ED_LOOP
+ED_TBL:	LI	R7,ED_KTAB
+ED_T1:	MOV	*R7+,R0
+	JEQ	ED_LOOP			; not in the table: ignored
+	MOV	*R7+,R8
+	C	R0,R1
+	JNE	ED_T1
+	CALL	*R8
+	JMP	ED_LOOP
+
+ED_CX:	MOV	R5,R5			; ^X on an empty line: to the monitor,
+	JNE	ED_LOOP			; as DOCMD has always done
+	MOVB	R1,@CMDLINE
+	INC	R5
+	JMP	ED_CR
+
+ED_CAN:	LI	R3,5E00H		; '^C', then run the empty line
+	CALL	@OUTCHAR
+	LI	R3,4300H
+	CALL	@OUTCHAR
+	CLR	R5
+
+;--- CR: finish the line, remember it, run it ---
+ED_CR:	MOVB	@CR,@CMDLINE(R5)
+	CLR	R0
+	MOVB	R0,@CMDLINE+1(R5)
+	LI	R3,0D00H		; OUTCHAR sends CR LF
+	CALL	@OUTCHAR
+	MOV	R5,R5			; an empty line is not remembered
+	JEQ	ED_RUN
+	CB	@CMDLINE,@ED_CTX	; nor is ^X
+	JEQ	ED_RUN
+	LI	R7,HIST0		; nor the newest line again
+	LI	R8,CMDLINE
+	MOV	R5,R9
+ED_C1:	CB	*R7+,*R8+
+	JNE	ED_C2
+	DEC	R9
+	JNE	ED_C1
+	MOVB	*R7,R0			; same text: the same length too?
+	JEQ	ED_RUN
+ED_C2:	LI	R7,HIST2+HLEN		; HIST1 -> HIST2, HIST0 -> HIST1
+	LI	R8,HIST1+HLEN
+	LI	R9,2*HLEN
+ED_C3:	DEC	R7
+	DEC	R8
+	MOVB	*R8,*R7
+	DEC	R9
+	JNE	ED_C3
+	LI	R7,HIST0		; the line -> HIST0
+	LI	R8,CMDLINE
+	MOV	R5,R9
+ED_C4:	MOVB	*R8+,*R7+
+	DEC	R9
+	JNE	ED_C4
+	CLR	R0
+	MOVB	R0,*R7
+	MOV	@HCNT,R0
+	CI	R0,HISTN
+	JHE	ED_RUN
+	INC	@HCNT
+ED_RUN:	MOV	R5,R0			; CMDL_SIZE counts the CR, as before
+	INC	R0
+	MOV	R0,@CMDL_SIZE
+	CLR	@SKIPSW
+	B	@DOCMD
+
+;--- the keys, each a subroutine (R5, R6 kept up to date) ---
+ED_KTAB	WORD	0800H,ED_BSP		; BS
+	WORD	7F00H,ED_BSP		; DEL
+	WORD	0400H,ED_DEL		; ^D
+	WORD	K_DEL,ED_DEL
+	WORD	0200H,ED_LEFT		; ^B
+	WORD	K_LT,ED_LEFT
+	WORD	0600H,ED_RGHT		; ^F
+	WORD	K_RT,ED_RGHT
+	WORD	0100H,ED_HOME		; ^A
+	WORD	K_HM,ED_HOME
+	WORD	0500H,ED_END		; ^E
+	WORD	K_END,ED_END
+	WORD	1000H,ED_UP		; ^P
+	WORD	K_UP,ED_UP
+	WORD	0E00H,ED_DOWN		; ^N
+	WORD	K_DN,ED_DOWN
+	WORD	1500H,ED_KILL		; ^U
+	WORD	0
+
+;--- insert R1 (MSB) at the cursor ---
+ED_INS:	CI	R5,EDMAX
+	JHE	EI_FULL
+	CI	R1,'a'*256		; upper case, as the shell always has
+	JL	EI_0
+	CI	R1,'z'*256
+	JH	EI_0
+	AI	R1,-2000H
+EI_0:	MOV	R5,R7			; open a gap at the cursor
+EI_1:	C	R7,R6
+	JLE	EI_2
+	MOVB	@CMDLINE-1(R7),@CMDLINE(R7)
+	DEC	R7
+	JMP	EI_1
+EI_2:	MOVB	R1,@CMDLINE(R6)
+	INC	R5
+	CALL	@ED_TAIL		; reprint from the cursor: R7 = count
+	INC	R6
+	DEC	R7
+	CALL	@ED_BACK		; back to just after the new one
+	RET
+EI_FULL:LI	R3,0700H		; full: ring the bell
+	CALL	@OUTCHAR
+	RET
+
+;--- rub out left of the cursor; delete under it ---
+ED_BSP:	MOV	R6,R6
+	JEQ	ED_RET
+	DEC	R6
+	LI	R7,1
+	CALL	@ED_BACK
+	JMP	ED_DC
+ED_DEL:	C	R6,R5
+	JHE	ED_RET
+ED_DC:	MOV	R6,R7			; close the gap
+ED_D1:	MOV	R7,R8
+	INC	R8
+	C	R8,R5
+	JHE	ED_D2
+	MOVB	@CMDLINE+1(R7),@CMDLINE(R7)
+	INC	R7
+	JMP	ED_D1
+ED_D2:	DEC	R5
+	CALL	@ED_TAIL		; reprint the rest
+	LI	R3,2000H		; blank the old last character
+	CALL	@OUTCHAR
+	INC	R7
+	CALL	@ED_BACK
+ED_RET:	RET
+
+;--- cursor movement ---
+ED_LEFT:MOV	R6,R6
+	JEQ	ED_RET
+	DEC	R6
+	LI	R7,1
+	CALL	@ED_BACK
+	RET
+ED_RGHT:C	R6,R5
+	JHE	ED_RET
+	MOVB	@CMDLINE(R6),R3
+	CALL	@OUTCHAR
+	INC	R6
+	RET
+ED_HOME:MOV	R6,R7
+	CALL	@ED_BACK
+	CLR	R6
+	RET
+ED_END:	CALL	@ED_TAIL
+	MOV	R5,R6
+	RET
+
+;--- ^U: clear the line ---
+ED_KILL:CLR	R8
+	JMP	ED_LOAD
+
+;--- history ---
+ED_UP:	MOV	@HIDX,R7		; one older, if there is one
+	INC	R7
+	C	R7,@HCNT
+	JHE	ED_RET
+	MOV	R7,@HIDX
+	JMP	ED_RCL
+ED_DOWN:MOV	@HIDX,R7		; one newer; past the newest: empty
+	JLT	ED_RET
+	DEC	R7
+	MOV	R7,@HIDX
+	CLR	R8
+	MOV	R7,R7
+	JLT	ED_LOAD
+ED_RCL:	SLA	R7,1
+	MOV	@HTAB(R7),R8
+
+; ED_LOAD - replace the line with the NUL-terminated text at R8
+; (R8 = 0: the empty line) and leave the cursor at its end.
+ED_LOAD:MOV	R6,R7			; to the start of the line
+	CALL	@ED_BACK
+	MOV	R5,@ED_N		; old length
+	CLR	R5
+	CLR	R6
+	MOV	R8,R8
+	JEQ	EL_2
+EL_1:	MOVB	*R8+,R1
+	JEQ	EL_2
+	MOVB	R1,@CMDLINE(R5)
+	INC	R5
+	JMP	EL_1
+EL_2:	CALL	@ED_TAIL		; print it
+	MOV	R5,R6
+	MOV	@ED_N,R7		; blank what is left of the old line
+	S	R5,R7
+	JGT	EL_3
+	RET
+EL_3:	MOV	R7,@ED_N
+EL_4:	LI	R3,2000H
+	CALL	@OUTCHAR
+	DEC	R7
+	JNE	EL_4
+	MOV	@ED_N,R7
+	CALL	@ED_BACK
+	RET
+
+; ED_TAIL - print CMDLINE from the cursor to the end; R7 = how many
+ED_TAIL:MOV	R6,R7
+ET_1:	C	R7,R5
+	JHE	ET_2
+	MOVB	@CMDLINE(R7),R3
+	CALL	@OUTCHAR
+	INC	R7
+	JMP	ET_1
+ET_2:	S	R6,R7
+	RET
+
+; ED_BACK - move the terminal cursor left R7 places (R7 may be 0)
+ED_BACK:MOV	R7,R7
+	JGT	EB_1
+	RET
+EB_1:	LI	R3,0800H
+	CALL	@OUTCHAR
+	DEC	R7
+	JNE	EB_1
+	RET
+
+; ED_GETK - read one key: R1 MSB = the character, or K_xxx for a
+; VT100 cursor, Home, End or Delete key, or 0 for one not used here.
+; A lone ESC followed by something else gives that something.
+ED_GETK:CALL	@INCHAR
+	ANDI	R1,0FF00H
+	CI	R1,1B00H
+	JNE	GK_RET
+	CALL	@INCHAR
+	ANDI	R1,0FF00H
+	CI	R1,'['*256
+	JEQ	GK_CSI
+	CI	R1,'O'*256
+	JNE	GK_RET
+GK_CSI:	CALL	@INCHAR			; the final character...
+	ANDI	R1,0FF00H
+	LI	R7,GK_TAB
+GK_1:	MOV	*R7+,R0
+	JEQ	GK_NUM
+	MOV	*R7+,R8
+	C	R0,R1
+	JNE	GK_1
+	MOV	R8,R1
+GK_RET:	RET
+GK_NUM:	CI	R1,'0'*256		; ...or ESC [ n ~
+	JL	GK_NONE
+	CI	R1,'9'*256
+	JH	GK_NONE
+	MOV	R1,@ED_N
+GK_2:	CALL	@INCHAR
+	ANDI	R1,0FF00H
+	CI	R1,'~'*256
+	JEQ	GK_3
+	CI	R1,'0'*256
+	JL	GK_NONE
+	CI	R1,'9'*256
+	JH	GK_NONE
+	JMP	GK_2
+GK_3:	MOV	@ED_N,R1
+	LI	R7,GK_TABN
+	JMP	GK_1
+GK_NONE:CLR	R1
+	RET
+
+GK_TAB	WORD	'A'*256,K_UP
+	WORD	'B'*256,K_DN
+	WORD	'C'*256,K_RT
+	WORD	'D'*256,K_LT
+	WORD	'H'*256,K_HM
+	WORD	'F'*256,K_END
+	WORD	0
+GK_TABN	WORD	'1'*256,K_HM		; ESC [ n ~
+	WORD	'7'*256,K_HM
+	WORD	'4'*256,K_END
+	WORD	'8'*256,K_END
+	WORD	'3'*256,K_DEL
+	WORD	0
+
+;-------------------------------------------------------------------
+; FLDPFX - LOOK's first step: "[FOLDER]NAME ..." runs NAME from that
+; folder only, "[]NAME" from the root.  The prefix is taken off the
+; command line, so the program sees "NAME ..." as usual.  FLDTGT is
+; the folder target for FCB+18 (SPACE = the normal search) and
+; FB_FLAG is set to -1, which ends the search after that folder.
+; R3 = where PARSENAME will start.
+;-------------------------------------------------------------------
+FLDPFX:	MOVB	@SPACE,@FLDTGT
+	CI	R3,CMDLINE		; a line that starts with '['
+	JNE	FP_RET
+	CB	@CMDLINE,@C_LBR
+	JNE	FP_RET
+	LI	R0,FLDNAM		; the folder name, space padded
+	LI	R1,11
+FP_S:	MOVB	@SPACE,*R0+
+	DEC	R1
+	JNE	FP_S
+	LI	R0,FLDNAM
+	LI	R4,CMDLINE+1
+	LI	R5,8
+FP_L:	MOVB	*R4+,R1
+	CB	R1,@C_RBR
+	JEQ	FP_E
+	CB	R1,@SPACE		; space, CR or NUL before ']'
+	JLE	FP_BAD
+	MOV	R5,R5			; beyond 8 characters: too long
+	JEQ	FP_BAD
+	MOVB	R1,*R0+
+	DEC	R5
+	JMP	FP_L
+FP_E:	MOV	R4,@FP_END		; the character after ']'
+	CB	@FLDNAM,@SPACE		; "[]": the root
+	JEQ	FP_ROOT
+	CALL	@FINDFLD
+	MOV	R0,R0
+	JEQ	FP_BAD
+	SWPB	R0
+	MOVB	R0,@FLDTGT
+	JMP	FP_CUT
+FP_ROOT:MOVB	@ROOTID,@FLDTGT
+FP_CUT:	MOV	@FP_END,R4		; slide the rest of the line down
+	LI	R5,CMDLINE
+FP_C:	MOVB	*R4+,*R5+
+	JNE	FP_C
+	MOV	@FP_END,R4
+	LI	R0,CMDLINE
+	S	R0,R4			; the prefix's length
+	S	R4,@CMDL_SIZE
+	SETO	@FB_FLAG
+	LI	R3,CMDLINE
+FP_RET:	RET
+FP_BAD:	LI	R4,TXT_NOFLD
+	B	@ERROUT
+
+;-------------------------------------------------------------------
+; NEXTFLD - the next folder for LOOK to try after the active one:
+; each PATH folder in turn, then the root.  R0 MSB = the FCB+18
+; target, R0 = 0 when there is none left.  FB_FLAG counts the steps:
+; 0..PATHN-1 a PATH entry, PATHN the root, -1 an explicit [FOLDER].
+;-------------------------------------------------------------------
+NEXTFLD:CLR	R0
+	MOV	@FB_FLAG,R1
+	JLT	NF_RET			; [FOLDER]: that folder only
+NF_L:	CI	R1,PATHN
+	JHE	NF_ROOT
+	MOVB	@PATHTAB(R1),R0
+	INC	R1
+	MOV	R1,@FB_FLAG
+	MOV	R0,R0
+	JNE	NF_RET			; a PATH folder
+	LI	R1,PATHN		; the list ends early
+NF_ROOT:CI	R1,PATHN
+	JH	NF_NONE			; root already tried
+	INC	R1
+	MOV	R1,@FB_FLAG
+	MOVB	@ROOTID,R0
+NF_RET:	RET
+NF_NONE:CLR	R0
+	RET
+
+;-------------------------------------------------------------------
+; FINDFLD - folder name FLDNAM (11 bytes) -> R0 = its ID, 0 if none.
+; Walks the folder slots with BDOS 29; nothing is kept in registers
+; across a BDOS call.
+;-------------------------------------------------------------------
+FINDFLD:CLR	@FF_SLOT
+FF_LP:	MOV	@FF_SLOT,R0
+	SWPB	R0
+	MOVB	R0,@FLBUF		; byte 0 = slot
+	LI	R2,FLSTFLD
+	LI	R3,FLBUF
+	CALL	@BDOS
+	MOV	R1,R1
+	JLT	FF_NONE			; past the last slot
+	JEQ	FF_NX			; empty slot
+	LI	R7,FLBUF+1
+	LI	R8,FLDNAM
+	LI	R0,11
+FF_CMP:	CB	*R7+,*R8+
+	JNE	FF_NX
+	DEC	R0
+	JNE	FF_CMP
+	MOV	R1,R0			; R1 = the ID
+	RET
+FF_NX:	INC	@FF_SLOT
+	MOV	@FF_SLOT,R0
+	CI	R0,32
+	JL	FF_LP
+FF_NONE:CLR	R0
+	RET
+
+;-------------------------------------------------------------------
+; PATH - internal command, resident in the core.
+;   PATH                  show the search list
+;   PATH TOOLS WORK       set it (up to PATHN folders, [ ] optional,
+;                         spaces or commas between)
+;   PATH -                clear it
+; A program typed without a folder is looked for in the active
+; folder, then in each PATH folder, then in the root.
+; R3 = the argument, as PARSENAME leaves it.
+;-------------------------------------------------------------------
+PATHCMD:MOV	R3,@PC_PTR
+	CLR	@PC_NEW			; build the new list here first
+	CLR	@PC_NEW+2
+	CLR	@PC_CNT
+	CLR	@PC_CLR
+PC_NX:	MOV	@PC_PTR,R3		; skip spaces and commas
+PC_SK:	MOVB	*R3,R1
+	CB	R1,@SPACE
+	JEQ	PC_SK1
+	CB	R1,@C_CMA
+	JNE	PC_ARG
+PC_SK1:	INC	R3
+	JMP	PC_SK
+PC_ARG:	CB	R1,@SPACE		; CR or NUL: the end
+	JL	PC_END
+	MOV	@PC_CLR,R0		; nothing may follow "-"
+	JEQ	PC_A1
+PC_BADF:B	@PC_BAD
+PC_A1:	CB	R1,@C_MIN		; "-": clear
+	JNE	PC_NAM
+	MOV	@PC_CNT,R0
+	JNE	PC_BADF
+	SETO	@PC_CLR
+	INC	R3
+	MOV	R3,@PC_PTR
+	JMP	PC_NX
+PC_NAM:	MOV	@PC_CNT,R0
+	CI	R0,PATHN
+	JHE	PC_MANY
+	CB	R1,@C_LBR		; optional [ ]
+	JNE	PC_N0
+	INC	R3
+PC_N0:	LI	R0,FLDNAM
+	LI	R4,11
+PC_N1:	MOVB	@SPACE,*R0+
+	DEC	R4
+	JNE	PC_N1
+	LI	R0,FLDNAM
+	LI	R4,8
+PC_N2:	MOVB	*R3,R1
+	CB	R1,@SPACE		; space, CR, NUL: done
+	JLE	PC_N3
+	CB	R1,@C_CMA
+	JEQ	PC_N3
+	INC	R3
+	CB	R1,@C_RBR
+	JEQ	PC_N3
+	MOV	R4,R4
+	JEQ	PC_BAD			; longer than 8
+	MOVB	R1,*R0+
+	DEC	R4
+	JMP	PC_N2
+PC_N3:	MOV	R3,@PC_PTR
+	CB	@FLDNAM,@SPACE
+	JEQ	PC_BAD
+	CALL	@FINDFLD
+	MOV	R0,R0
+	JEQ	PC_NONE
+	SWPB	R0
+	MOV	@PC_CNT,R1
+	MOVB	R0,@PC_NEW(R1)
+	INC	@PC_CNT
+	JMP	PC_NX
+PC_END:	MOV	@PC_CNT,R0		; folders given, or "-": the new list
+	JNE	PC_SET
+	MOV	@PC_CLR,R0
+	JEQ	PC_SHOW			; nothing typed: only show it
+PC_SET:	MOV	@PC_NEW,@PATHTAB
+	MOV	@PC_NEW+2,@PATHTAB+2
+PC_SHOW:MESG	@TXT_PATH
+	CLR	@PC_CNT
+PC_S1:	MOV	@PC_CNT,R1
+	CI	R1,PATHN
+	JHE	PC_S3
+	MOVB	@PATHTAB(R1),R0
+	JEQ	PC_S3
+	SRL	R0,8			; ID -> slot
+	DEC	R0
+	SWPB	R0
+	MOVB	R0,@FLBUF
+	LI	R2,FLSTFLD
+	LI	R3,FLBUF
+	CALL	@BDOS
+	LI	R3,2000H
+	CALL	@OUTCHAR
+	LI	R3,5B00H		; '['
+	CALL	@OUTCHAR
+	LI	R4,FLBUF+1
+	LI	R5,11
+PC_S2:	MOVB	*R4+,R3
+	CB	R3,@SPACE
+	JEQ	PC_S2E
+	CALL	@OUTCHAR
+	DEC	R5
+	JNE	PC_S2
+PC_S2E:	LI	R3,5D00H		; ']'
+	CALL	@OUTCHAR
+	INC	@PC_CNT
+	JMP	PC_S1
+PC_S3:	MOV	@PC_CNT,R0
+	JNE	PC_S4
+	MESG	@TXT_PNONE
+PC_S4:	MESG	@CRLF
+	B	@NEXTCMD
+PC_BAD:	LI	R4,TXT_PSYN
+	B	@ERROUT
+PC_MANY:LI	R4,TXT_PMANY
+	B	@ERROUT
+PC_NONE:LI	R4,TXT_NOFLD
+	B	@ERROUT
+
+;--- 6.6 data ---
+C_LBR	BYTE	'['
+C_RBR	BYTE	']'
+C_CMA	BYTE	','
+C_MIN	BYTE	'-'
+ED_CTX	BYTE	18H		; ^X
+FLDTGT	BYTE	' '		; FCB+18 for LOOK: SPACE = the normal search
+	EVEN
+ED_N	WORD	0
+HIDX	WORD	-1		; history line being shown, -1 = none
+HCNT	WORD	0		; history lines held
+HTAB	WORD	HIST0,HIST1,HIST2
+HIST0	BSS	HLEN		; newest
+HIST1	BSS	HLEN
+HIST2	BSS	HLEN		; oldest
+FP_END	WORD	0
+FF_SLOT	WORD	0
+FLBUF	BSS	12		; BDOS 29: slot, then ID and 11-byte name
+FLDNAM	BSS	12
+	EVEN
+PATHTAB	BSS	PATHN		; folder IDs, 0 = the end of the list
+PC_NEW	BSS	PATHN
+PC_PTR	WORD	0
+PC_CNT	WORD	0
+PC_CLR	WORD	0
+
+TXT_NOFLD	TEXT	"No such folder"
+		BYTE	0
+TXT_PATH	TEXT	"PATH"
+		BYTE	0
+TXT_PNONE	TEXT	" (none)"
+		BYTE	0
+TXT_PSYN	TEXT	"PATH folder [folder ...] or PATH -"
+		BYTE	0
+TXT_PMANY	TEXT	"PATH holds 4 folders"
+		BYTE	0
+		EVEN
 
 	END
